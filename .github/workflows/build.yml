@@ -1,0 +1,142 @@
+name: build
+
+on:
+  schedule:
+    - cron: '41 1 * * *'   # daily; packages only when nodejs.org has a release we have not packaged
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Node.js version to package (empty = newest release of NODE_MAJOR in config.env)'
+        required: false
+        default: ''
+      revision:
+        description: 'Packaging revision N in <upstream>-1babyzzzN (raise it to rebuild a version already released)'
+        required: false
+        default: '1'
+
+permissions: {}
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      revision: ${{ steps.v.outputs.revision }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_REVISION: ${{ inputs.revision }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${IN_VERSION:-$(scripts/latest.sh)}"
+          revision="${IN_REVISION:-1}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version '$version'" >&2; exit 1; }
+          [[ "$revision" =~ ^[0-9]+$ ]] || { echo "bad revision '$revision'" >&2; exit 1; }
+          tag="v${version}-1babyzzz${revision}"
+          if gh api "repos/$REPO/releases/tags/$tag" >/dev/null 2>&1; then
+            build=false; echo "Release $tag exists: nothing to do."
+          else
+            build=true; echo "Will package $tag."
+          fi
+          { echo "version=$version"; echo "revision=$revision"; echo "tag=$tag"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the signature and checksums, build both packages
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          REVISION: ${{ needs.check.outputs.revision }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xz-utils gnupg gpgv curl python3
+          scripts/build.sh "$VERSION" "$REVISION" "$RUNNER_TEMP/work"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debs
+          path: ${{ runner.temp }}/work/out/*.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-checksums
+          path: |
+            ${{ runner.temp }}/work/src/SHASUMS256.txt
+            ${{ runner.temp }}/work/src/SHASUMS256.txt.sig
+          if-no-files-found: error
+
+  test:
+    needs: [check, build]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: debs
+          path: debs
+      - name: Install in a clean Ubuntu container and check
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p t && cp debs/nodejs_*_"$ARCH".deb t/
+          image=ubuntu:26.04
+          docker pull "$image" || image=ubuntu:24.04
+          echo "Testing in $image"
+          docker run --rm -v "$PWD/t:/debs:ro" -v "$PWD/scripts:/repo:ro" "$image" bash /repo/test-install.sh "$VERSION"
+
+  release:
+    needs: [check, build, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ./*.deb | sed 's# \./# #' > SHA256SUMS
+          cat SHA256SUMS
+          notes="Node.js $VERSION repackaged from the official nodejs.org linux-x64 and linux-arm64 binaries. SHASUMS256.txt and its signature are attached: the signature was verified against the pinned Node.js release team keys, and the tarballs' sha256 against that file, before packaging. Checksums of the packages: SHA256SUMS."
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "nodejs $TAG" --notes "$notes" ./*.deb SHASUMS256.txt SHASUMS256.txt.sig SHA256SUMS
