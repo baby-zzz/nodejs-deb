@@ -2,7 +2,7 @@ name: build
 
 on:
   schedule:
-    - cron: '41 1 * * *'   # daily; packages only when nodejs.org has a release we have not packaged
+    - cron: '41 * * * *'   # daily; packages only when nodejs.org has a release we have not packaged
   workflow_dispatch:
     inputs:
       version:
