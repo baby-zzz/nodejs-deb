@@ -140,3 +140,13 @@ jobs:
           cat SHA256SUMS
           notes="Node.js $VERSION repackaged from the official nodejs.org linux-x64 and linux-arm64 binaries. SHASUMS256.txt and its signature are attached: the signature was verified against the pinned Node.js release team keys, and the tarballs' sha256 against that file, before packaging. Checksums of the packages: SHA256SUMS."
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "nodejs $TAG" --notes "$notes" ./*.deb SHASUMS256.txt SHASUMS256.txt.sig SHA256SUMS
+      # Publish right away instead of waiting for baby-zzz/apt's 6-hourly pull. The token (fine-grained, Contents
+      # read/write on baby-zzz/apt only, expires 2027-12-21; copy in OpenBao owner/github/apt-dispatch-token) is the
+      # only secret in this repository and only this step reads it.
+      - name: Tell baby-zzz/apt to publish
+        env:
+          GH_TOKEN: ${{ secrets.APT_DISPATCH_TOKEN }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh api repos/baby-zzz/apt/dispatches -f event_type=package-released -f "client_payload[source]=$GITHUB_REPOSITORY" -f "client_payload[tag]=$TAG"
