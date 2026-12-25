@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # build.sh <version> <revision> <workdir>: fetches and verifies the official tarballs and packages
-# nodejs_<version>-1babyzzz<revision>_{amd64,arm64}.deb into <workdir>/out. No compilation.
+# nodejs_<version>-<revision>_{amd64,arm64}.deb into <workdir>/out. No compilation.
 set -euo pipefail
 v="$1"; rev="$2"; work="$3"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$work/src" "$work/out"; work=$(cd "$work" && pwd)
 "$root/scripts/fetch-verify.sh" "$v" "$work/src"
-ver="$v-1babyzzz$rev"
+ver="$v-$rev"
 for pair in amd64:x64 arm64:arm64; do
   arch=${pair%%:*}; nodearch=${pair##*:}
   d="$work/pkgroot-$arch"; rm -rf "$d"; mkdir -p "$d/DEBIAN" "$d/usr/lib/nodejs" "$d/usr/bin" "$d/usr/include" "$d/usr/share/doc/nodejs" "$d/usr/share/man/man1"
